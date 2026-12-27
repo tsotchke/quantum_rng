@@ -211,8 +211,9 @@ double quantum_state_entropy(const quantum_state_t *state) {
     double entropy = 0.0;
     
     for (size_t i = 0; i < state->state_dim; i++) {
-        double prob = cabs(state->amplitudes[i]);
-        prob = prob * prob;  // |α|²
+        double re = creal(state->amplitudes[i]);
+        double im = cimag(state->amplitudes[i]);
+        double prob = re * re + im * im;  // |α|²
         
         if (prob > SMALL_PROBABILITY) {
             entropy -= prob * log2(prob);
@@ -230,8 +231,9 @@ double quantum_state_purity(const quantum_state_t *state) {
     double purity = 0.0;
     
     for (size_t i = 0; i < state->state_dim; i++) {
-        double prob = cabs(state->amplitudes[i]);
-        prob = prob * prob;
+        double re = creal(state->amplitudes[i]);
+        double im = cimag(state->amplitudes[i]);
+        double prob = re * re + im * im;
         purity += prob * prob;
     }
     
@@ -267,8 +269,9 @@ double quantum_state_get_probability(const quantum_state_t *state, uint64_t basi
     }
     
     complex_t amplitude = state->amplitudes[basis_index];
-    double prob = cabs(amplitude);
-    return prob * prob;
+    double re = creal(amplitude);
+    double im = cimag(amplitude);
+    return re * re + im * im;
 }
 
 // ============================================================================
@@ -363,7 +366,7 @@ qs_error_t quantum_state_partial_trace(
     size_t num_traced,
     complex_t *reduced_density
 ) {
-    if (!state || !qubits_to_trace || !reduced_density) {
+    if (!state || !state->amplitudes || !qubits_to_trace || !reduced_density) {
         return QS_ERROR_INVALID_STATE;
     }
     
@@ -371,85 +374,98 @@ qs_error_t quantum_state_partial_trace(
         return QS_ERROR_INVALID_DIMENSION;
     }
     
-    // Calculate dimensions
-    size_t num_kept = state->num_qubits - num_traced;
-    size_t dim_kept = 1ULL << num_kept;
-    size_t dim_traced = 1ULL << num_traced;
-    
-    // Create mask for kept qubits
-    uint64_t kept_mask = 0;
-    uint64_t traced_mask = 0;
-    
-    // Build masks
+    // Mark traced qubits
     int *is_traced = (int *)calloc(state->num_qubits, sizeof(int));
     if (!is_traced) return QS_ERROR_OUT_OF_MEMORY;
     
+    size_t unique_traced = 0;
     for (size_t i = 0; i < num_traced; i++) {
         if (qubits_to_trace[i] < 0 || qubits_to_trace[i] >= (int)state->num_qubits) {
             free(is_traced);
             return QS_ERROR_INVALID_QUBIT;
         }
-        is_traced[qubits_to_trace[i]] = 1;
-        traced_mask |= (1ULL << qubits_to_trace[i]);
-    }
-    
-    for (size_t i = 0; i < state->num_qubits; i++) {
-        if (!is_traced[i]) {
-            kept_mask |= (1ULL << i);
+        if (!is_traced[qubits_to_trace[i]]) {
+            is_traced[qubits_to_trace[i]] = 1;
+            unique_traced++;
         }
     }
     
-    // Initialize reduced density matrix to zero
-    memset(reduced_density, 0, dim_kept * dim_kept * sizeof(complex_t));
+    if (unique_traced != num_traced) {
+        free(is_traced);
+        return QS_ERROR_INVALID_QUBIT;
+    }
     
-    // Compute partial trace: ρ_A = Tr_B(|ψ⟩⟨ψ|)
-    // ρ_A(i,j) = Σ_k ⟨i,k|ψ⟩⟨ψ|j,k⟩ = Σ_k ψ*_{i,k} ψ_{j,k}
+    size_t num_kept = state->num_qubits - num_traced;
+    size_t dim_kept = 1ULL << num_kept;
+    size_t dim_traced = 1ULL << num_traced;
     
-    for (uint64_t kept_i = 0; kept_i < dim_kept; kept_i++) {
-        for (uint64_t kept_j = 0; kept_j < dim_kept; kept_j++) {
-            complex_t sum = 0.0;
+    // Precompute basis-index offset tables for kept and traced subsystems
+    uint64_t *kept_offsets = (uint64_t *)malloc(dim_kept * sizeof(uint64_t));
+    uint64_t *traced_offsets = (uint64_t *)malloc(dim_traced * sizeof(uint64_t));
+    if (!kept_offsets || !traced_offsets) {
+        free(kept_offsets);
+        free(traced_offsets);
+        free(is_traced);
+        return QS_ERROR_OUT_OF_MEMORY;
+    }
+    
+    kept_offsets[0] = 0;
+    traced_offsets[0] = 0;
+    size_t kept_filled = 1;
+    size_t traced_filled = 1;
+    for (size_t q = 0; q < state->num_qubits; q++) {
+        uint64_t bit = 1ULL << q;
+        if (is_traced[q]) {
+            for (size_t k = 0; k < traced_filled; k++) {
+                traced_offsets[traced_filled + k] = traced_offsets[k] | bit;
+            }
+            traced_filled <<= 1;
+        } else {
+            for (size_t k = 0; k < kept_filled; k++) {
+                kept_offsets[kept_filled + k] = kept_offsets[k] | bit;
+            }
+            kept_filled <<= 1;
+        }
+    }
+    
+    // Compute partial trace using Hermitian symmetry: ρ_A(j,i) = conj(ρ_A(i,j))
+    const complex_t *amps = state->amplitudes;
+    for (size_t kept_i = 0; kept_i < dim_kept; kept_i++) {
+        const uint64_t ki_off = kept_offsets[kept_i];
+        
+        // Diagonal entry ρ_A(i,i) = Σ_t |ψ_{i,t}|² (purely real)
+        double diag = 0.0;
+        for (size_t t = 0; t < dim_traced; t++) {
+            complex_t a = amps[ki_off | traced_offsets[t]];
+            double re = creal(a);
+            double im = cimag(a);
+            diag += re * re + im * im;
+        }
+        reduced_density[kept_i * dim_kept + kept_i] = diag;
+        
+        // Upper triangle entries ρ_A(i,j) = Σ_t conj(ψ_{i,t}) * ψ_{j,t}
+        for (size_t kept_j = kept_i + 1; kept_j < dim_kept; kept_j++) {
+            const uint64_t kj_off = kept_offsets[kept_j];
+            double sum_re = 0.0;
+            double sum_im = 0.0;
             
-            // Sum over all traced qubits
-            for (uint64_t traced = 0; traced < dim_traced; traced++) {
-                // Construct full basis indices
-                uint64_t basis_i = 0;
-                uint64_t basis_j = 0;
-                
-                // Interleave kept and traced qubit indices
-                size_t kept_bit_i = 0;
-                size_t kept_bit_j = 0;
-                size_t traced_bit = 0;
-                
-                for (size_t qubit = 0; qubit < state->num_qubits; qubit++) {
-                    if (is_traced[qubit]) {
-                        // Use traced index
-                        if (traced & (1ULL << traced_bit)) {
-                            basis_i |= (1ULL << qubit);
-                            basis_j |= (1ULL << qubit);
-                        }
-                        traced_bit++;
-                    } else {
-                        // Use kept index
-                        if (kept_i & (1ULL << kept_bit_i)) {
-                            basis_i |= (1ULL << qubit);
-                        }
-                        if (kept_j & (1ULL << kept_bit_j)) {
-                            basis_j |= (1ULL << qubit);
-                        }
-                        kept_bit_i++;
-                        kept_bit_j++;
-                    }
-                }
-                
-                // Add contribution: ψ*_i × ψ_j
-                sum += conj(state->amplitudes[basis_i]) * state->amplitudes[basis_j];
+            for (size_t t = 0; t < dim_traced; t++) {
+                const uint64_t t_off = traced_offsets[t];
+                complex_t ai = amps[ki_off | t_off];
+                complex_t aj = amps[kj_off | t_off];
+                double ri = creal(ai), ii = cimag(ai);
+                double rj = creal(aj), ij = cimag(aj);
+                sum_re += ri * rj + ii * ij;
+                sum_im += ri * ij - ii * rj;
             }
             
-            // Store in reduced density matrix
-            reduced_density[kept_i * dim_kept + kept_j] = sum;
+            reduced_density[kept_i * dim_kept + kept_j] = sum_re + sum_im * I;
+            reduced_density[kept_j * dim_kept + kept_i] = sum_re - sum_im * I;
         }
     }
     
+    free(kept_offsets);
+    free(traced_offsets);
     free(is_traced);
     return QS_SUCCESS;
 }
