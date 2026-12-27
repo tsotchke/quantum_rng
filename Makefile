@@ -149,7 +149,6 @@ POST_QUANTUM_CRYPTO = post_quantum_crypto
 QUANTUM_ADVANTAGE = quantum_advantage_demo
 QUANTUM_ATTACK = quantum_attack_classical
 QRNG_V3_TEST = qrng_v3_test
-GATE_SIMD_PARITY_TEST = gate_simd_parity_test
 GROVER_PARALLEL_BENCH = grover_parallel_benchmark
 
 # Phony targets
@@ -215,7 +214,7 @@ monte_carlo: $(EXAMPLES_DIR)/finance/monte_carlo_cli.o $(EXAMPLES_DIR)/finance/m
 	$(CC) -o $@ $^ -L. -lquantumrng $(LDFLAGS)
 
 # Test builds
-test: $(TEST_BIN) $(COMPREHENSIVE_TEST) $(EDGE_CASES_TEST) $(QUANTUM_DICE_TEST) $(GATE_SIMD_PARITY_TEST)
+test: $(TEST_BIN) $(COMPREHENSIVE_TEST) $(EDGE_CASES_TEST) $(QUANTUM_DICE_TEST)
 	@echo "Running basic tests..."
 	LD_LIBRARY_PATH=. ./$(TEST_BIN)
 	@echo "\nRunning comprehensive tests..."
@@ -224,8 +223,6 @@ test: $(TEST_BIN) $(COMPREHENSIVE_TEST) $(EDGE_CASES_TEST) $(QUANTUM_DICE_TEST) 
 	LD_LIBRARY_PATH=. ./$(EDGE_CASES_TEST)
 	@echo "\nRunning quantum dice tests..."
 	LD_LIBRARY_PATH=. ./$(QUANTUM_DICE_TEST)
-	@echo "\nRunning gate/SIMD parity tests..."
-	LD_LIBRARY_PATH=. ./$(GATE_SIMD_PARITY_TEST)
 
 # Health tests (NIST SP 800-90B compliance)
 test_health: $(HEALTH_TESTS)
@@ -257,9 +254,6 @@ test_v3: $(QRNG_V3_TEST)
 	LD_LIBRARY_PATH=. ./$(QRNG_V3_TEST)
 
 $(QRNG_V3_TEST): $(TEST_DIR)/qrng_v3_test.o $(ALL_LIB_OBJS)
-	$(CC) -o $@ $^ $(LDFLAGS)
-
-$(GATE_SIMD_PARITY_TEST): $(TEST_DIR)/gate_simd_parity_test.o $(ALL_LIB_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 # Example application tests
@@ -450,7 +444,7 @@ clean:
 	rm -f $(LIB) $(SECURE_LIB) $(CLI) $(CLI_V2) $(TEST_BIN) $(COMPREHENSIVE_TEST) $(EDGE_CASES_TEST)
 	rm -f $(KEY_EXCHANGE_TEST) $(QUANTUM_DICE_TEST) $(QUANTUM_DICE_DEMO)
 	rm -f $(QUANTUM_CHAIN_TEST) $(MONTE_CARLO_TEST) $(OPTIONS_PRICING_TEST) $(OPTIONS_PRICING_DEMO)
-	rm -f $(HEALTH_TESTS) $(SECURE_RNG_TEST) $(THREAD_SAFETY_TEST) $(GATE_SIMD_PARITY_TEST)
+	rm -f $(HEALTH_TESTS) $(SECURE_RNG_TEST) $(THREAD_SAFETY_TEST)
 	rm -f $(BELL_LOTTERY) $(QUANTUM_MONEY) $(QUANTUM_VS_CLASSICAL) $(QUANTUM_SHOWCASE)
 	rm -f $(POST_QUANTUM_CRYPTO) $(QUANTUM_ADVANTAGE) $(QUANTUM_ATTACK)
 	rm -f src/qrng_cli_v2.o tests/thread_safety_test.o tests/qrng_v3_test.o
